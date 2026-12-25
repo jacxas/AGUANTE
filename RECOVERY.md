@@ -1,0 +1,183 @@
+# AGUANTE — recuperación del código (2026-12-25)
+
+Este documento resume lo que se recuperó del proyecto **Aguante** (`https://aguante-ar.vercel.app`)
+y el estado del repo. Es la fuente de verdad para reconstruir la app en este repositorio.
+
+## 1. Estado del repo vs. Vercel
+
+| Fuente | Estado |
+| --- | --- |
+| GitHub `jacxas/AGUANTE` (`main`) | **Vacío**: un único commit `4fbb265` ("Initial commit") con solo `README.md` |
+| Vercel proyecto `aguante-ar` (`prj_Q62KGQQSLX3r5uXwc2syzj3qlBVr`) | App completa desplegada, pero **sin código en git** |
+| Deploy `dpl_DuJTghQcHMJkGEjGnak6RM4yx3wT` (git, 25-12) | Se promovió a producción desde el repo vacío → **rompió el sitio (404 en `/`)** |
+| Deploy `dpl_CB6mSxEkfAX1XnoztmonTK3QeKnX` (upload, 05-11) | **Contiene el proyecto real** (Next.js + drizzle + MercadoPago) |
+| Deploy `dpl_DGdaPRZJ2PJKPikueHqroYVygDDm` (redeploy, 25-12) | Redeploy del anterior → **sitio restaurado** y promovido a producción ✅ |
+
+> El código fuente original **no se puede descargar** de Vercel: la API `/v6/deployments/{id}/files`
+> solo expone nombres + sha1 (`uid`) de cada archivo. Se verificó que no existe copia en Drive,
+> ni en otro repo de GitHub (público o privado), ni en código público indexado
+> (búsquedas por `impulseUnitPrice`, `mpPaymentId`, `DonationWidget.tsx` → 0 resultados).
+
+## 2. Árbol de archivos original (Vercel → `src/`)
+
+```
+/                                   (raíz del proyecto)
+├── cleanup-test.cjs
+├── create-aguante-db.cjs
+├── dbcheck.cjs
+├── drizzle.config.json
+├── eslint.config.mjs
+├── next.config.ts
+├── package-lock.json
+├── package.json
+├── postcss.config.mjs
+├── tsconfig.json
+├── vercel.json
+└── src/
+    ├── app/
+    │   ├── [username]/page.tsx
+    │   ├── admin/page.tsx
+    │   ├── api/
+    │   │   ├── admin/check/route.ts
+    │   │   ├── admin/login/route.ts
+    │   │   ├── admin/withdrawals/[id]/route.ts
+    │   │   ├── auth/login/route.ts
+    │   │   ├── auth/logout/route.ts
+    │   │   ├── auth/me/route.ts
+    │   │   ├── creators/route.ts
+    │   │   ├── creators/[username]/dashboard/route.ts
+    │   │   ├── donations/route.ts
+    │   │   ├── donations/[id]/reply/route.ts
+    │   │   ├── goals/route.ts
+    │   │   ├── health/route.ts
+    │   │   ├── mercadolibre/route.ts
+    │   │   ├── mercadolibre/callback/route.ts
+    │   │   ├── mercadopago/route.ts
+    │   │   ├── mercadopago/callback/route.ts
+    │   │   ├── payments/mercadopago/route.ts
+    │   │   ├── register/route.ts
+    │   │   ├── webhooks/mercadopago/route.ts
+    │   │   └── withdrawals/route.ts
+    │   ├── crear-perfil/page.tsx
+    │   ├── dashboard/page.tsx
+    │   ├── explorar/page.tsx
+    │   ├── globals.css
+    │   ├── layout.tsx
+    │   ├── login/page.tsx
+    │   ├── page.tsx
+    │   └── post-login/page.tsx
+    ├── components/
+    │   ├── AdminGate.tsx            ├── DonationWidget.tsx
+    │   ├── AdminPanelClient.tsx     ├── EarningsCalculator.tsx
+    │   ├── AuthWidget.tsx           ├── ExploreCreatorsClient.tsx
+    │   ├── CollectiveGoalCard.tsx   ├── Footer.tsx
+    │   ├── CreatorDashboardClient.tsx  ├── LandingHeroClient.tsx
+    │   ├── CreatorProfileClient.tsx ├── MercadoPagoModal.tsx
+    │   ├── CreatorProfileForm.tsx   ├── Navbar.tsx
+    │   ├── QrCodeModal.tsx          └── SupporterWall.tsx
+    ├── db/
+    │   ├── index.ts
+    │   ├── schema.ts
+    │   └── seed.ts
+    └── lib/
+        ├── auth.ts
+        ├── donation-credit.ts
+        ├── format.ts
+        ├── oauth-finish.ts
+        ├── oauth-mercado.ts
+        ├── oauth-start.ts
+        └── types.ts
+```
+
+## 3. Modelo de datos (derivado de las respuestas reales de la API)
+
+**creators**
+`id, userId, username, displayName, email, bio, avatarUrl, bannerUrl, category, impulsePrice,
+impulseLabel, availableBalance, totalGrossEarned, totalFeesPaid, cbuCvu, alias, bankName, cuitCuil,
+accountHolder, instagram, twitter, youtube, twitch, website, isVerified, createdAt, updatedAt`
+
+**goals**
+`id, creatorId, title, description, targetAmount, currentAmount, status ('active'|'completed'), createdAt, updatedAt`
+
+**donations**
+`id, creatorId, goalId, donorName, donorEmail, isAnonymous, impulseCount, impulseUnitPrice, grossAmount,
+feeRate, feeAmount, netAmount, message, creatorReply, paymentProvider, paymentStatus, mpPaymentId, createdAt`
+
+**withdrawals**
+`id, creatorId, amount, cbuCvu, alias, bankName, accountHolder, cuitCuil, status ('pending'|'approved'),
+adminNote, transferReference, createdAt, processedAt`
+
+**users / sessions** (auth): usuario por email, OAuth de Mercado Pago / Mercado Libre, sesión por cookie segura.
+
+## 4. Contrato de la API (verificado contra el sitio en producción)
+
+| Endpoint | Respuesta |
+| --- | --- |
+| `GET /api/health` | `{"ok":true}` |
+| `GET /api/creators` | `{"success":true,"creators":[...]}` (4 creadores semilla, con `activeGoal` embebido) |
+| `GET /api/goals` | `{"success":true,"goals":[...]}` |
+| `GET /api/withdrawals` | `{"success":true,"withdrawals":[...]}` |
+| `GET /api/auth/me` | `{"success":true,"user":null}` |
+| `GET /api/creators/[username]/dashboard` | `{"success":true,"creator":{...},"stats":{...},"goals":[...],"donations":[...],"withdrawals":[...]}` |
+| `GET /api/metrics` | 404 (ruta presente en el árbol pero no expuesta) |
+
+`stats` = `{availableBalance, totalGrossEarned, totalFeesPaid, netEarned, totalImpulses,
+donationsCount, approvedWithdrawalsTotal, pendingWithdrawalsTotal, feeRatePercent}`
+
+Comisión fija: **5 %**. El creador recibe el 95 % neto al instante.
+
+## 5. Variables de entorno
+
+| Var | Estado |
+| --- | --- |
+| `DATABASE_URL` | Configurada en Vercel (Postgres). El valor no es legible desde la API (secrets) |
+| `ADMIN_PASSWORD` | Configurada en Vercel. Gate del panel `/admin` |
+
+## 6. Reglas de negocio observadas
+
+- 1 impulso = `impulsePrice` del creador (ARS). Total = `impulseCount × impulseUnitPrice`.
+- Comisión 5 % sobre el bruto, acreditación inmediata del 95 % en `availableBalance`.
+- Meta colectiva: `currentAmount` avanza con cada donación aprobada; `status` pasa a `completed` al llegar al objetivo.
+- Retiro: mínimo **$1.000 ARS**; se guarda CBU/CVU o alias + banco, CUIT/CUIL y titular; queda `pending` hasta que admin lo aprueba.
+- Donante puede dejar mensaje (280 chars) y el creador responde (`creatorReply`).
+- Donación anónima (`isAnonymous`) oculta nombre y email.
+- Si el creador no tiene cuenta de Mercado Pago conectada, el pago corre en **modo demostración** (no cobra dinero real).
+
+## 7. Contenido de referencia (copy de producción)
+
+Textos exactos de la home (`/`), `/explorar`, `/[username]`, `/login`, `/dashboard` y `/admin`
+capturados desde el sitio en producción — sirven como spec de la reconstruction.
+
+### Home (`/`)
+- Badge: "🇦🇷 Plataforma Argentina · 100% Pesos Argentinos (ARS) · 5% Comisión Fija"
+- H1: "La comunidad que te hace el aguante en cada proyecto."
+- Subtítulo: "Recibí impulsos y propinas de tus seguidores al instante, activá metas colectivas y
+  retirá tus fondos directo a tu CBU, CVU o Mercado Pago. Operación 100% en **Pesos Argentinos (ARS)**
+  con comisión fija del **5%**."
+- CTAs: "Crear mi cuenta gratis" → `/crear-perfil` · "Explorar Creadores" → `/explorar`
+- Features: "Registro en 1 minuto" · "Mercado Pago en ARS integrado" · "Metas colectivas con progreso en vivo" ·
+  "Sin comisiones ocultas ni dólares retenidos" · "Comunidad Activa"
+- Sección "Creadores destacados en Aguante" (4 tarjetas)
+- "Simple y Directo" → 4 pasos (crear perfil, activar metas, cobrar por Mercado Pago, retirar a CBU/CVU)
+- "Metas Colectivas" → "Convertí el apoyo individual en grandes proyectos de comunidad" (ejemplo 63 %, $31.500 de $50.000)
+- "Calculadora de Ingresos Aguante" → 60 seguidores, $1.500 por impulso, 2 impulsos promedio,
+  bruto $180.000, comisión −$9.000, neto $171.000
+- "Preguntas Frecuentes" → 4 respuestas (comisión 5 %, donors sin cuenta, retiros, precio del impulso)
+
+### Perfil de creador (`/[username]`)
+Banner, avatar, nombre, categoría, `@usuario · Aguante 🇦🇷`, bio, links (Instagram / Twitter / YouTube / Sitio Web),
+"Total Recaudado", "Impulsos Recibidos", "Comisión Aguante 5% fija", tarjeta de meta con progreso,
+"Podio · Top Impulsores", "Muro de la Comunidad" (donaciones + respuestas del creador),
+widget "Apoyá el contenido de …" (cantidad de impulsos, total, nombre/apodo, anonimato, mensaje 0/280, email),
+aviso de pago en ARS + modo demostración, footer legal.
+
+### Login (`/login`)
+"Ingresá a tu cuenta" · "Usá tu cuenta de Mercado Pago, Mercado Libre o tu email para iniciar sesión o registrarte."
+Botones MP/ML + formulario email · "Tus datos se guardan encriptados y la sesión viaja en una cookie segura."
+
+### Panel creador (`/dashboard`)
+Balance para retiro, total recaudado bruto, comisión 5 %, impulsos recibidos,
+tabla de donations con bruto/comisión/neto/mensaje/respuesta/fecha.
+
+### Admin (`/admin`)
+Gate por `ADMIN_PASSWORD` ("Ingresá la contraseña de administración para continuar.").
