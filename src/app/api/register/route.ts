@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 
-import { getSql, hasTable, insertRow, isDatabaseConfigured, selectRows } from "@/db";
+import {
+  getSql,
+  hasTable,
+  insertRow,
+  isDatabaseConfigured,
+  runUpdate,
+  selectRows,
+} from "@/db";
 import { hashPassword, setSession } from "@/lib/auth";
 import { normalizeUsername } from "@/lib/format";
 
@@ -69,7 +76,11 @@ export async function POST(request: Request) {
       if (byEmail[0]) {
         userId = byEmail[0].id;
         if (password) {
-          await sql`update users set password_hash = ${hashPassword(password)}, updated_at = now() where id = ${userId}`;
+          await runUpdate(
+            "users",
+            { passwordHash: hashPassword(password), updatedAt: new Date() },
+            { id: userId },
+          );
         }
       } else {
         const inserted = await insertRow("users", {

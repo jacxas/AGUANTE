@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { getSql, isDatabaseConfigured, selectRows } from "@/db";
+import { getSql, isDatabaseConfigured, selectByField, selectRows } from "@/db";
 import { creditDonation, revertDonation } from "@/lib/donation-credit";
 import type { DonationPublic } from "@/lib/types";
 
@@ -43,9 +43,7 @@ export async function POST(request: Request) {
       ? await selectRows<DonationPublic>(
           sql`select * from donations where id = ${Number(externalReference)} limit 1`,
         )
-      : await selectRows<DonationPublic>(
-          sql`select * from donations where mp_payment_id = ${paymentId} limit 1`,
-        );
+      : await selectByField<DonationPublic>("donations", { mpPaymentId: paymentId });
 
     const donation = donations[0];
     if (!donation) {
