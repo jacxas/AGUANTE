@@ -232,3 +232,27 @@ exactos de producción:
 - retiro: se rechazan $500 (mínimo $1.000) y los montos por encima del balance
 - admin: contraseña incorrecta → 401; approve de un retiro → `approved` + referencia
 
+### 8.3 Preview en Vercel (sin tocar producción)
+
+| | |
+| --- | --- |
+| Deployments | `dpl_A7ZeXCQYF7Aws8y6FnL9bknGypW4` (`READY`, entorno **preview**) |
+| URL del deploy | https://aguante-6ydgbmc7f-javier-castros-projects-a0475838.vercel.app |
+| Alias de rama | https://aguante-ar-git-arena-e4-fad5a0-javier-castros-projects-a0475838.vercel.app |
+| Commit | `aae8aa0` sobre `arena/e4320320-aguante` |
+| Producción | **sin cambios**: `dpl_DGdaPRZJ2PJKPikueHqroYVygDDm` sigue `PROMOTED` en `aguante-ar.vercel.app` |
+
+Dos aclaraciones importantes:
+
+1. El proyecto tiene `ssoProtection: all_except_custom_domains`: el preview exige iniciar sesión en
+   Vercel para verlo (la producción sigue siendo pública).
+2. `DATABASE_URL` y `ADMIN_PASSWORD` estaban configuradas sólo para `production`. Para que el
+   preview mostrara los mismos datos que producción se les agregó el target `preview` (los valores
+   nunca se modificaron ni se leyeron). **Consecuencia: el preview comparte la base de producción**,
+   así que cualquier escritura hecha en el preview (un impulso en modo demo, un registro) impacta
+   los datos reales. Para aislarlo habría que crear una base y un `DATABASE_URL` propios del
+   entorno preview.
+
+La promoción a `aguante-ar.vercel.app` queda pendiente de aprobación explícita.
+
+
