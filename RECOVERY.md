@@ -181,3 +181,54 @@ tabla de donations con bruto/comisión/neto/mensaje/respuesta/fecha.
 
 ### Admin (`/admin`)
 Gate por `ADMIN_PASSWORD` ("Ingresá la contraseña de administración para continuar.").
+
+## 8. Reconstrucción (rama `arena/e4320320-aguante`)
+
+La app se reconstruyó completa en este repo a partir de la especificación de arriba. Decisiones
+técnicas relevantes:
+
+- **Capa de datos propia** (`src/db/index.ts`): no depende de Drizzle en runtime. Resuelve los
+  nombres reales de columna contra `information_schema` (cachea la *promesa* para no abrir N
+  consultas en paralelo), normaliza las filas a camelCase y expone `selectRows`, `selectByField`,
+  `runUpdate`, `incrementRow` e `insertRow`. `src/db/schema.ts` queda como referencia del DDL y
+  `create-aguante-db.cjs` lo replica de forma idempotente.
+- **Incrementos atómicos**: `creditDonation` / `revertDonation` suman y restan con
+  `incrementRow` (`col = col + $1`), así dos webhooks simultáneos no se pisan. El retiro de
+  foundry usa `greatest(0, col + $n)` para que ningún saldo quede negativo.
+- **Sesión**: cookie firmada con HMAC (`aguante_session`) + cookie de admin (`aguante_admin`),
+  contraseñas con `scrypt`.
+- **OAuth**: PKCE con `state` + `code_verifier` en cookie httpOnly, callback en
+  `/api/mercadopago/callback` y `/api/mercadolibre/callback`; el usuario se resuelve por
+  `mp_user_id` / `ml_user_id` y, si no existe, por email.
+- **Next 15.5.31** (parche de seguridad sobre el 15.5.4 original) + React 19 + Tailwind 4.
+
+### 8.1 Cambios de privacidad (mejoras sobre la versión original)
+
+La app original exponía datos sensibles desde rutas públicas. La reconstrucción **no reproduce**
+esas fugas:
+
+| Endpoint | Original | Reconstrucción |
+| --- | --- | --- |
+| `GET /api/creators` | email, CBU/CVU, alias, banco, CUIT/CUIL y titular de cada creador | esos campos vuelven vacíos (`""`) |
+| `GET /api/donations?creator=` | email del donante | `donorEmail: ""` |
+| `GET /api/withdrawals` | lista pública de retiros con datos bancarios | **401** salvo creador dueño o admin |
+| `GET /api/creators/[username]/dashboard` | público | **401** salvo creador dueño o admin |
+| `GET /api/auth/me` | `{"success":true,"user":null}` | `{"success":true,"user":null,"creator":null}` (extensión, no rompe el contrato) |
+
+Además, el perfil público sólo muestra los datos de cobro a su propio dueño: el botón "Ver datos
+de cobro" aparece únicamente cuando la sesión corresponde al creador.
+
+### 8.2 Verificación local
+
+La app se probó contra un Postgres local (PGlite sobre socket TCP) con el esquema y la semilla
+exactos de producción:
+
+- `GET /api/health` → `{"ok":true}`
+- `GET /api/creators` → 4 creadores con su `activeGoal` (importes y porcentajes idénticos a producción)
+- `GET /api/goals` → 4 metas
+- `GET /api/withdrawals` → **401** sin sesión; con sesión de admin devuelve los 3 retiros
+- alta de creador → sesión → `/dashboard` con balance, metas e impulse de $1.000 ARS
+- impulso de 3 × $1.000 → bruto $3.000, comisión $150, neto $2.850 acreditado
+- retiro: se rechazan $500 (mínimo $1.000) y los montos por encima del balance
+- admin: contraseña incorrecta → 401; approve de un retiro → `approved` + referencia
+
