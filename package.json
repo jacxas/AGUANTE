@@ -15,10 +15,10 @@
     "db:check": "node dbcheck.cjs"
   },
   "dependencies": {
-    "drizzle-orm": "^0.44.5",
+    "drizzle-orm": "^0.45.2",
     "eslint-config-next": "15.5.31",
     "lucide-react": "^0.544.0",
-    "next": "15.5.31",
+    "next": "16.5.3",
     "postgres": "^3.4.7",
     "react": "19.1.1",
     "react-dom": "19.1.1"
