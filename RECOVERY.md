@@ -282,3 +282,79 @@ desde Vercel.
 
 
 
+
+---
+
+## 9. Integración de pagos reales con Mercado Pago
+
+Trabajo posterior al merge de la reconstrucción: la app pasó de "modo demostración" a **cobrar de
+verdad** con Mercado Pago (ARS), sin perder la idempotencia del crédito ni las protecciones de
+privacidad.
+
+### 9.1 Archivos nuevos
+
+| Archivo | Qué hace |
+| --- | --- |
+| `src/lib/site-url.ts` | URL pública del sitio según el entorno (`NEXT_PUBLIC_SITE_URL` → dominio de producción en prod → `VERCEL_URL` en preview), callback OAuth y URL del webhook |
+| `src/lib/mercado-payments.ts` | Consulta de pagos y preferencias en la API de Mercado Pago, clasificación de estados (`approved` / `refunded`), resolución del pago de una donación y verificación HMAC de la firma `x-signature` |
+| `src/app/post-donacion/page.tsx` + `src/components/PostDonacionClient.tsx` | Retorno del donante: consulta el estado del pago y confirma el impulso |
+| `src/app/api/donations/[id]/sync/route.ts` | Conciliación idempotente contra la API de Mercado Pago |
+
+### 9.2 Archivos modificados
+
+| Archivo | Cambio |
+| --- | --- |
+| `src/lib/oauth-mercado.ts` | Separa la config de **OAuth** (`CLIENT_ID` + `CLIENT_SECRET`) de la de **checkout** (`ACCESS_TOKEN`); la preferencia ahora manda `external_reference`, `back_urls` a `/post-donacion`, `notification_url`, `metadata` y `auto_return` |
+| `src/app/api/donations/route.ts` | Selección de modo (`live` / `demo`): en live crea la preferencia y deja la donación `pending`; si el checkout falla marca la donación `failed` y responde 502 |
+| `src/app/api/webhooks/mercadopago/route.ts` | Verifica la firma, consulta el pago en la API (el cuerpo del webhook no es la fuente de verdad) y acredita o revierte de forma idempotente |
+| `src/lib/donation-credit.ts` | Acepta guardar el `mpPaymentId` real al acreditar |
+| `src/db/index.ts` | Cliente de Postgres compartido por proceso (`globalThis`), reconexión y reintento ante conexiones caídas |
+| `src/components/DonationWidget.tsx` | Redirige al checkout de Mercado Pago y explica el retorno |
+
+### 9.3 Variables de entorno nuevas
+
+| Variable | Para qué | Target |
+| --- | --- | --- |
+| `MERCADOPAGO_ACCESS_TOKEN` | Crear preferencias y consultar pagos | production (+ preview) |
+| `MERCADOPAGO_CLIENT_ID` / `MERCADOPAGO_CLIENT_SECRET` | Login OAuth | production (+ preview) |
+| `WEBHOOK_SECRET` | Verificar la firma `x-signature` del webhook | production (+ preview) |
+| `MERCADOPAGO_REDIRECT_URI` | Callback OAuth (opcional: se deduce del dominio) | production |
+| `MERCADOPAGO_WEBHOOK_URL` | URL del webhook (opcional) | production |
+| `MERCADOPAGO_API_BASE_URL` | Sólo desarrollo: apunta a un mock local | — |
+
+**Los secretos nunca se commitean**: viven como *secrets* del proyecto de Vercel.
+
+### 9.4 Flujo de un impulso pagado
+
+1. `POST /api/donations` → crea la fila `pending` (con `external_reference` = id de la donación) y
+   devuelve la URL del checkout. En `mp_payment_id` queda `PREF:<id de la preferencia>` hasta que se
+   conoce el pago real.
+2. El donante paga en Mercado Pago (producción o sandbox, según el token).
+3. **Webhook** (`POST /api/webhooks/mercadopago`): se valida `x-signature` con HMAC-SHA256 sobre
+   `id:{data.id};request-id:{x-request-id};ts:{ts};`, se consulta el pago en la API y se acredita el
+   95 % neto (o se revierte si el pago fue cancelado/devuelto). Repetir el webhook no suma dos veces.
+4. **Retorno** (`/post-donacion`): el donante vuelve y el sitio llama a
+   `POST /api/donations/[id]/sync`, que resuelve el pago (por id de pago, por preferencia o por
+   `external_reference`) y acredita si la API lo aprueba. También es idempotente.
+
+### 9.5 Verificación local (mock de la API de Mercado Pago)
+
+Se levantó un mock local de la API de Mercado Pago (`MERCADOPAGO_API_BASE_URL`) contra un Postgres
+local y se ejecutó el flujo completo. Checks:
+
+- el impulso se crea `pending` y **el balance no se mueve** hasta que el pago se aprueba;
+- la conciliación acredita el neto exacto (95 %) y suma el bruto al total recaudado;
+- `sync` repetido y webhook repetido **no acreditan dos veces**;
+- webhook con firma inválida → **401** y el balance no cambia;
+- pago cancelado/devuelto → el crédito **se revierte** y vuelve el saldo;
+- pago pendiente → no acredita hasta que la API lo aprueba;
+- webhook de un pago ajeno → `matched: false`, sin accreditar;
+- si la preferencia falla → la donación queda `failed`, el balance intacto y la API responde 502;
+- sin `MERCADOPAGO_ACCESS_TOKEN` → modo **demo**: acredita en el momento y no cobra;
+- los emails de los donantes no se publican en el muro.
+
+### 9.6 Estado
+
+- Código en la rama `arena/e4320320-aguante`; **no** se promovió a producción este trabajo.
+- Falta: cargar los secretos en Vercel y hacer una prueba con un pago de bajo valor (token de
+  prueba `TEST-...` para sandbox, token de producción cuando se promueva).

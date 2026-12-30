@@ -9,10 +9,16 @@ import postgres from "postgres";
  * nombres reales en `information_schema` y normaliza las filas a camelCase.
  */
 
-let client: postgres.Sql | null = null;
+/**
+ * El cliente se guarda en `globalThis` a propósito: en desarrollo Next.js
+ * empaqueta cada route por separado y, si el cliente viviera en el módulo,
+ * cada bundle abriría su propia conexión. Con una única conexión compartida
+ * por proceso se evita agotar el pool (y que el servidor de base la corte).
+ */
+const globalForDb = globalThis as unknown as { __aguanteSql?: postgres.Sql | null };
 
 export function getSql(): postgres.Sql {
-  if (client) return client;
+  if (globalForDb.__aguanteSql) return globalForDb.__aguanteSql;
 
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -21,7 +27,7 @@ export function getSql(): postgres.Sql {
     );
   }
 
-  client = postgres(connectionString, {
+  globalForDb.__aguanteSql = postgres(connectionString, {
     // Una sola conexión por instancia: en Vercel (serverless) cada función
     // abre su propio cliente y conviene no agotar el pool de Postgres.
     max: 1,
@@ -29,7 +35,60 @@ export function getSql(): postgres.Sql {
     prepare: false,
   });
 
-  return client;
+  return globalForDb.__aguanteSql;
+}
+
+/** Códigos de error que indican que la conexión se cayó. */
+const CONNECTION_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "EPIPE",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "57P01",
+  "08000",
+  "08003",
+  "08006",
+]);
+
+function isConnectionError(error: unknown): boolean {
+  const code = String((error as { code?: string })?.code ?? "");
+  if (CONNECTION_ERROR_CODES.has(code)) return true;
+  const message = String((error as { message?: string })?.message ?? "").toLowerCase();
+  return (
+    message.includes("connection terminated") ||
+    message.includes("connection closed") ||
+    message.includes("terminating connection")
+  );
+}
+
+/** Cierra el cliente actual para que el próximo uso abra una conexión nueva. */
+async function invalidateClient(): Promise<void> {
+  const current = globalForDb.__aguanteSql;
+  globalForDb.__aguanteSql = null;
+  if (!current) return;
+  try {
+    await current.end({ timeout: 1 });
+  } catch {
+    // la conexión ya estaba caída
+  }
+}
+
+/**
+ * Ejecuta una operación contra la base y, si la conexión se cayó, reconecta y
+ * reintenta una vez. En serverless las conexiones se cierran solas después de
+ * un rato de inactividad y sin esto la primera consulta tras un ratoidle
+ * fallaría.
+ */
+export async function withDbRetry<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!isConnectionError(error)) throw error;
+    console.warn("Se cayó la conexión con la base; se reintenta", (error as Error).message);
+    await invalidateClient();
+    return operation();
+  }
 }
 
 export function isDatabaseConfigured(): boolean {
@@ -169,12 +228,14 @@ export async function tableColumns(table: string): Promise<string[]> {
   if (cached) return cached;
 
   const pending = (async () => {
-    const sql = getSql();
-    const rows = await sql`
-      select column_name
-      from information_schema.columns
-      where table_schema = current_schema() and table_name = ${table}
-    `;
+    const rows = await withDbRetry(async () => {
+      const sql = getSql();
+      return sql`
+        select column_name
+        from information_schema.columns
+        where table_schema = current_schema() and table_name = ${table}
+      `;
+    });
 
     return (rows as unknown as { column_name: string }[]).map((row) => row.column_name);
   })();
@@ -218,10 +279,23 @@ export async function hasTable(table: string): Promise<boolean> {
 
 export type DbValue = string | number | boolean | null | Date;
 
+/**
+ * Fábrica de consultas: permite reintentar la consulta si la conexión se cae
+ * (la consulta se vuelve a construir con la conexión nueva).
+ */
+export type QueryFactory = (sql: postgres.Sql) => postgres.PendingQuery<postgres.Row[]>;
+
 /** Ejecuta un SELECT y devuelve filas normalizadas a camelCase. */
 export async function selectRows<T>(
-  query: postgres.PendingQuery<postgres.Row[]>,
+  query: postgres.PendingQuery<postgres.Row[]> | QueryFactory,
 ): Promise<T[]> {
+  if (typeof query === "function") {
+    return withDbRetry(async () => {
+      const rows = (await query(getSql())) as unknown as Record<string, unknown>[];
+      return normalizeRows<T>(rows);
+    });
+  }
+
   const rows = (await query) as unknown as Record<string, unknown>[];
   return normalizeRows<T>(rows);
 }
@@ -235,7 +309,6 @@ export async function selectByField<T>(
   filters: Record<string, DbValue>,
   options: { orderBy?: { field: string; direction?: "asc" | "desc" }; limit?: number } = {},
 ): Promise<T[]> {
-  const sql = getSql();
   const entries = await Promise.all(
     Object.entries(filters).map(
       async ([field, value]) => [await resolveColumn(table, field), value] as const,
@@ -258,10 +331,13 @@ export async function selectByField<T>(
     query += ` limit ${Number(options.limit)}`;
   }
 
-  const rows = await sql.unsafe(
-    query,
-    entries.map(([, value]) => value) as postgres.SerializableParameter[],
-  );
+  const rows = await withDbRetry(async () => {
+    const sql = getSql();
+    return sql.unsafe(
+      query,
+      entries.map(([, value]) => value) as postgres.SerializableParameter[],
+    );
+  });
 
   return normalizeRows<T>(rows as Record<string, unknown>[]);
 }
@@ -274,7 +350,6 @@ export async function runUpdate(
   values: Record<string, DbValue>,
   filters: Record<string, DbValue>,
 ): Promise<number> {
-  const sql = getSql();
   const valueEntries = await Promise.all(
     Object.entries(values).map(
       async ([field, value]) => [await resolveColumn(table, field), value] as const,
@@ -299,10 +374,10 @@ export async function runUpdate(
     ...filterEntries.map(([, value]) => value),
   ];
 
-  const result = await sql.unsafe(
-    query,
-    params as postgres.SerializableParameter[],
-  );
+  const result = await withDbRetry(async () => {
+    const sql = getSql();
+    return sql.unsafe(query, params as postgres.SerializableParameter[]);
+  });
   return result.count ?? 0;
 }
 
@@ -319,7 +394,6 @@ export async function incrementRow(
   filters: Record<string, DbValue>,
   options: { floorAtZero?: boolean } = {},
 ): Promise<number> {
-  const sql = getSql();
   const valueEntries = await Promise.all(
     Object.entries(increments).map(
       async ([field, value]) => [await resolveColumn(table, field), value] as const,
@@ -349,7 +423,10 @@ export async function incrementRow(
     ...filterEntries.map(([, value]) => value),
   ];
 
-  const result = await sql.unsafe(query, params as postgres.SerializableParameter[]);
+  const result = await withDbRetry(async () => {
+    const sql = getSql();
+    return sql.unsafe(query, params as postgres.SerializableParameter[]);
+  });
   return result.count ?? 0;
 }
 
@@ -362,7 +439,6 @@ export async function insertRow(
   values: Record<string, DbValue>,
   options: { conflictColumns?: string[]; updateColumns?: string[] } = {},
 ): Promise<Record<string, unknown>[]> {
-  const sql = getSql();
   const entries = Object.entries(values).filter(([, value]) => value !== undefined);
   if (entries.length === 0) return [];
 
@@ -392,6 +468,9 @@ export async function insertRow(
 
   query += " returning *";
 
-  const rows = await sql.unsafe(query, params as postgres.SerializableParameter[]);
+  const rows = await withDbRetry(async () => {
+    const sql = getSql();
+    return sql.unsafe(query, params as postgres.SerializableParameter[]);
+  });
   return rows as Record<string, unknown>[];
 }

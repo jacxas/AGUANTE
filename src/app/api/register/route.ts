@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 
 import {
-  getSql,
   hasTable,
   insertRow,
   isDatabaseConfigured,
@@ -55,9 +54,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const sql = getSql();
     const existing = await selectRows<{ id: number }>(
-      sql`select * from creators where username = ${username} limit 1`,
+      (client) => client`select * from creators where username = ${username} limit 1`,
     );
     if (existing[0]) {
       return NextResponse.json(
@@ -70,7 +68,7 @@ export async function POST(request: Request) {
 
     if (await hasTable("users")) {
       const byEmail = await selectRows<{ id: number }>(
-        sql`select * from users where email = ${email} limit 1`,
+        (client) => client`select * from users where email = ${email} limit 1`,
       );
 
       if (byEmail[0]) {

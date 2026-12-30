@@ -1,8 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import MercadoPagoModal from "@/components/MercadoPagoModal";
 import { formatARS } from "@/lib/format";
 import type { CreatorPublic } from "@/lib/types";
 
@@ -22,10 +21,19 @@ export default function DonationWidget({
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [message, setMessage] = useState("");
 
-  const [status, setStatus] = useState<"idle" | "sending" | "done" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "sending" | "redirecting" | "done" | "error">(
+    "idle",
+  );
   const [error, setError] = useState("");
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+
+  // Con Mercado Pago configurado el donante va al checkout y vuelve a
+  // /post-donacion, que confirma el pago contra la API.
+  useEffect(() => {
+    if (status === "redirecting" && checkoutUrl) {
+      window.location.href = checkoutUrl;
+    }
+  }, [status, checkoutUrl]);
 
   const resolvedQuantity = useMemo(() => {
     const custom = Number(customQuantity);
@@ -58,6 +66,7 @@ export default function DonationWidget({
         success: boolean;
         error?: string;
         demo?: boolean;
+        mode?: "demo" | "live";
         checkoutUrl?: string | null;
       };
 
@@ -69,7 +78,10 @@ export default function DonationWidget({
 
       if (payload.checkoutUrl) {
         setCheckoutUrl(payload.checkoutUrl);
-        setModalOpen(true);
+        setStatus("redirecting");
+      } else if (payload.mode === "live") {
+        setError("No pudimos abrir el checkout de Mercado Pago. Probá de nuevo en un momento.");
+        setStatus("error");
       } else {
         setStatus("done");
       }
@@ -78,6 +90,24 @@ export default function DonationWidget({
       setError("No se pudo registrar el impulso");
       setStatus("error");
     }
+  }
+
+  if (status === "redirecting") {
+    return (
+      <div className="card border-aguante-500/40 bg-aguante-500/5 text-center">
+        <p className="text-2xl">💳</p>
+        <h3 className="mt-2 text-lg font-bold text-night-50">Te llevamos al checkout</h3>
+        <p className="mt-2 text-sm text-night-300">
+          Te falta un paso: pagar {formatARS(total)} a {creator.displayName} con Mercado Pago.
+          Cuando termines, volvés al sitio y confirmamos tu impulso al instante.
+        </p>
+        {checkoutUrl ? (
+          <a href={checkoutUrl} rel="noreferrer" className="btn-primary mt-5 w-full">
+            Ir al checkout de Mercado Pago
+          </a>
+        ) : null}
+      </div>
+    );
   }
 
   if (status === "done") {
@@ -215,7 +245,11 @@ export default function DonationWidget({
           Sin cuenta de Mercado Pago configurada, el pago corre en modo demostración (no se cobra
           dinero real).
         </p>
-      ) : null}
+      ) : (
+        <p className="mt-5 rounded-xl border border-night-800 bg-night-950/60 p-3 text-xs text-night-300">
+          El pago se hace con Mercado Pago en pesos argentinos (tarjeta, débito o saldo).
+        </p>
+      )}
 
       {error ? (
         <p className="mt-4 rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-300">
@@ -230,14 +264,6 @@ export default function DonationWidget({
       <p className="mt-3 text-center text-xs text-night-400">
         Pago protegido en ARS · Comisión fija Aguante: 5%
       </p>
-
-      <MercadoPagoModal
-        open={modalOpen}
-        checkoutUrl={checkoutUrl}
-        total={total}
-        creatorName={creator.displayName}
-        onClose={() => setModalOpen(false)}
-      />
     </form>
   );
 }

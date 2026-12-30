@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { getSql, insertRow, isDatabaseConfigured, selectRows } from "@/db";
+import { insertRow, isDatabaseConfigured, selectRows } from "@/db";
 import { getSession } from "@/lib/auth";
 import type { GoalPublic } from "@/lib/types";
 
@@ -13,8 +13,9 @@ export async function GET() {
   }
 
   try {
-    const sql = getSql();
-    const goals = await selectRows<GoalPublic>(sql`select * from goals order by id asc`);
+    const goals = await selectRows<GoalPublic>(
+      (client) => client`select * from goals order by id asc`,
+    );
     return NextResponse.json({ success: true, goals });
   } catch (error) {
     console.error("GET /api/goals", error);
@@ -54,7 +55,6 @@ export async function POST(request: Request) {
   }
 
   try {
-    const sql = getSql();
     const rows = await insertRow("goals", {
       creatorId: session.creatorId,
       title,
@@ -66,9 +66,11 @@ export async function POST(request: Request) {
       updatedAt: new Date(),
     });
 
-    const goal = await selectRows<GoalPublic>(sql`select * from goals where id = ${Number(
-      (rows[0] as { id?: number }).id ?? 0,
-    )}`);
+    const goal = await selectRows<GoalPublic>(
+      (client) => client`select * from goals where id = ${Number(
+        (rows[0] as { id?: number }).id ?? 0,
+      )}`,
+    );
 
     return NextResponse.json({ success: true, goal: goal[0] ?? null }, { status: 201 });
   } catch (error) {

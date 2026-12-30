@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
 
-import { insertRow, isDatabaseConfigured, selectByField } from "@/db";
+import { insertRow, isDatabaseConfigured, runUpdate, selectByField } from "@/db";
 import { computeFees, creditDonation } from "@/lib/donation-credit";
 import { FEE_RATE_PERCENT, MAX_MESSAGE_LENGTH } from "@/lib/constants";
-import { createMercadoPagoPreference, isMercadoPagoConfigured } from "@/lib/oauth-mercado";
+import { PREFERENCE_PREFIX } from "@/lib/mercado-payments";
+import {
+  createMercadoPagoPreference,
+  getPreferenceCheckoutUrl,
+  isMercadoPagoCheckoutConfigured,
+} from "@/lib/oauth-mercado";
 import { redactDonation } from "@/lib/privacy";
 import type { CreatorPublic, DonationPublic, GoalPublic } from "@/lib/types";
 
@@ -56,9 +61,10 @@ export async function GET(request: Request) {
 /**
  * Crea un impulso.
  *
- * - Con Mercado Pago configurado: genera la preferencia de pago y devuelve la URL
- *   de checkout; el crédito ocurre cuando el webhook confirma el pago.
- * - Sin Mercado Pago configurado: modo demostración, el impulso se acredita al toque.
+ * - Con checkout de Mercado Pago configurado: genera la preferencia de pago y
+ *   devuelve la URL de checkout; el crédito ocurre cuando el webhook (o la
+ *   conciliación posterior) confirma el pago.
+ * - Sin checkout configurado: modo demostración, el impulso se acredita al toque.
  */
 export async function POST(request: Request) {
   if (!isDatabaseConfigured()) {
@@ -76,7 +82,10 @@ export async function POST(request: Request) {
   }
 
   const creatorUsername = String(body.creatorUsername ?? body.creator ?? "").trim();
-  const impulseCount = Math.max(1, Math.round(Number(body.impulseCount ?? 1)));
+  const impulseCount = Math.min(
+    100,
+    Math.max(1, Math.round(Number(body.impulseCount ?? 1))),
+  );
   const donorName = String(body.donorName ?? "").trim();
   const donorEmail = String(body.donorEmail ?? "").trim();
   const isAnonymous = Boolean(body.isAnonymous);
@@ -107,7 +116,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const grossAmount = impulseCount * Number(creator.impulsePrice);
+    const unitPrice = Number(creator.impulsePrice);
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+      return NextResponse.json(
+        { success: false, error: "El creador no tiene un precio de impulso válido" },
+        { status: 409 },
+      );
+    }
+
+    const grossAmount = impulseCount * unitPrice;
     const fees = computeFees(grossAmount);
 
     const activeGoals = await selectByField<GoalPublic>(
@@ -117,7 +134,9 @@ export async function POST(request: Request) {
     );
     const goalId = activeGoals[0] ? Number(activeGoals[0].id) : null;
 
-    const demo = !isMercadoPagoConfigured();
+    // Modo de checkout: "live" cobra de verdad con Mercado Pago; "demo" no
+    // mueve plata y acredita el impulso en el momento.
+    const demo = !isMercadoPagoCheckoutConfigured();
 
     const inserted = await insertRow("donations", {
       creatorId: creator.id,
@@ -126,7 +145,7 @@ export async function POST(request: Request) {
       donorEmail: isAnonymous ? "" : donorEmail,
       isAnonymous,
       impulseCount,
-      impulseUnitPrice: Number(creator.impulsePrice),
+      impulseUnitPrice: unitPrice,
       grossAmount: fees.grossAmount,
       feeRate: FEE_RATE_PERCENT,
       feeAmount: fees.feeAmount,
@@ -138,36 +157,68 @@ export async function POST(request: Request) {
       // confirma el pago (webhook de Mercado Pago) o, en modo demostración,
       // en el mismo request.
       paymentStatus: "pending",
-      mpPaymentId: demo ? `DEMO-${Date.now()}` : "",
+      mpPaymentId: "",
       createdAt: new Date(),
     });
 
     const donationId = Number((inserted[0] as { id?: number }).id ?? 0);
 
     if (demo) {
+      await runUpdate(
+        "donations",
+        { mpPaymentId: `DEMO-${Date.now()}` },
+        { id: donationId },
+      );
       await creditDonation(donationId);
     }
 
-    const donations = await selectByField<DonationPublic>("donations", { id: donationId });
-
     let checkoutUrl: string | null = null;
     if (!demo) {
-      const preference = await createMercadoPagoPreference({
-        creatorUsername: creator.username,
-        creatorName: creator.displayName,
-        donorName: isAnonymous ? "Anónimo" : donorName,
-        donorEmail,
-        impulseCount,
-        unitPrice: Number(creator.impulsePrice),
-        donationId,
-      });
-      checkoutUrl = preference?.init_point ?? null;
+      try {
+        const preference = await createMercadoPagoPreference({
+          creatorUsername: creator.username,
+          creatorName: creator.displayName,
+          donorName: isAnonymous ? "Anónimo" : donorName,
+          donorEmail,
+          impulseCount,
+          unitPrice,
+          donationId,
+        });
+
+        checkoutUrl = preference ? getPreferenceCheckoutUrl(preference) : null;
+
+        if (!preference || !checkoutUrl) {
+          throw new Error("Mercado Pago no devolvió una preferencia de checkout");
+        }
+
+        // Se guarda el id de la preferencia hasta que se conozca el id real
+        // del pago: es lo que permite conciliar el impulso cuando el donante
+        // vuelve del checkout.
+        await runUpdate(
+          "donations",
+          { mpPaymentId: `${PREFERENCE_PREFIX}${preference.id}` },
+          { id: donationId },
+        );
+      } catch (error) {
+        console.error("POST /api/donations (checkout)", error);
+        await runUpdate("donations", { paymentStatus: "failed" }, { id: donationId });
+        return NextResponse.json(
+          {
+            success: false,
+            error: "No se pudo abrir el checkout de Mercado Pago. Probá de nuevo en un momento.",
+          },
+          { status: 502 },
+        );
+      }
     }
+
+    const donations = await selectByField<DonationPublic>("donations", { id: donationId });
 
     return NextResponse.json(
       {
         success: true,
         demo,
+        mode: demo ? "demo" : "live",
         donation: donations[0] ? redactDonation(donations[0]) : null,
         checkoutUrl,
       },

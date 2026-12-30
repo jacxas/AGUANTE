@@ -1,6 +1,12 @@
 import { cookies } from "next/headers";
 import { createHash, randomBytes } from "node:crypto";
 
+import {
+  getMercadoLibreRedirectUri,
+  getMercadoPagoRedirectUri,
+  getSiteUrl,
+} from "@/lib/site-url";
+
 export type MercadoProvider = "mercadopago" | "mercadolibre";
 
 const AUTHORIZE_URLS: Record<MercadoProvider, string> = {
@@ -35,21 +41,13 @@ export function getMercadoOAuthConfig(provider: MercadoProvider): MercadoOAuthCo
 
   const redirectUri =
     provider === "mercadopago"
-      ? process.env.MERCADOPAGO_REDIRECT_URI ||
-        `${getBaseUrl()}/api/mercadopago/callback`
-      : process.env.MERCADOLIBRE_REDIRECT_URI ||
-        `${getBaseUrl()}/api/mercadolibre/callback`;
+      ? getMercadoPagoRedirectUri()
+      : getMercadoLibreRedirectUri();
 
   return { clientId, clientSecret, redirectUri, provider };
 }
 
-export function getBaseUrl(): string {
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
-  return process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
-}
+export { getSiteUrl };
 
 function sha256Base64Url(value: string): string {
   return createHash("sha256").update(value).digest("base64url");

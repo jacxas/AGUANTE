@@ -17,7 +17,10 @@ export function computeFees(grossAmount: number) {
  *
  * Los incrementos son atómicos: dos webhooks simultáneos no se pisan.
  */
-export async function creditDonation(donationId: number) {
+export async function creditDonation(
+  donationId: number,
+  options: { paymentId?: string } = {},
+) {
   const donations = await selectByField<DonationPublic>("donations", { id: donationId });
   const donation = donations[0];
   if (!donation) return null;
@@ -53,7 +56,14 @@ export async function creditDonation(donationId: number) {
     }
   }
 
-  await runUpdate("donations", { paymentStatus: "completed" }, { id: donationId });
+  await runUpdate(
+    "donations",
+    {
+      paymentStatus: "completed",
+      ...(options.paymentId ? { mpPaymentId: options.paymentId } : {}),
+    },
+    { id: donationId },
+  );
 
   return { ...donation, paymentStatus: "completed" };
 }

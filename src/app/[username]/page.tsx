@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import CreatorProfileClient from "@/components/CreatorProfileClient";
 import { getSession } from "@/lib/auth";
 import { findCreator, listCreatorDonations, listCreatorGoals } from "@/lib/data";
-import { isMercadoPagoConfigured } from "@/lib/oauth-mercado";
+import { isMercadoPagoCheckoutConfigured } from "@/lib/oauth-mercado";
 import { redactCreator } from "@/lib/privacy";
 
 export const dynamic = "force-dynamic";
@@ -58,7 +58,7 @@ export default async function CreatorProfilePage({
       creator={redactCreator(creator, isOwner)}
       goal={goal}
       donations={donations}
-      demoMode={!isMercadoPagoConfigured()}
+      demoMode={!isMercadoPagoCheckoutConfigured()}
       isOwner={isOwner}
     />
   );
