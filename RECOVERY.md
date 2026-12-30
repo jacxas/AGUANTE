@@ -236,11 +236,10 @@ exactos de producción:
 
 | | |
 | --- | --- |
-| Deployments | `dpl_A7ZeXCQYF7Aws8y6FnL9bknGypW4` (`READY`, entorno **preview**) |
+| Deployment | `dpl_A7ZeXCQYF7Aws8y6FnL9bknGypW4` (`READY`, entorno **preview**) |
 | URL del deploy | https://aguante-6ydgbmc7f-javier-castros-projects-a0475838.vercel.app |
 | Alias de rama | https://aguante-ar-git-arena-e4-fad5a0-javier-castros-projects-a0475838.vercel.app |
 | Commit | `aae8aa0` sobre `arena/e4320320-aguante` |
-| Producción | **sin cambios**: `dpl_DGdaPRZJ2PJKPikueHqroYVygDDm` sigue `PROMOTED` en `aguante-ar.vercel.app` |
 
 Dos aclaraciones importantes:
 
@@ -253,6 +252,33 @@ Dos aclaraciones importantes:
    los datos reales. Para aislarlo habría que crear una base y un `DATABASE_URL` propios del
    entorno preview.
 
-La promoción a `aguante-ar.vercel.app` queda pendiente de aprobación explícita.
+### 8.4 Merge y promoción a producción
+
+| Evento | Referencia |
+| --- | --- |
+| PR de la reconstrucción | [#1](https://github.com/jacxas/AGUANTE/pull/1) — mergeado por `jacxas` el 26-12-2026 (`116969c`) |
+| PR de Dependabot (ya merged) | #2 — `drizzle-orm` 0.45.2, `postcss` 8.5.23, `sharp` 0.35.6 (`b055c3e`) |
+| Deploy de producción actual | `dpl_C9i7uXdiAsyH9k1DFXX4nT1rsTLE` (`READY` / `PROMOTED`) |
+| Dominio | https://aguante-ar.vercel.app |
+| Deploy anterior (app original) | `dpl_DGdaPRZJ2PJKPikueHqroYVygDDm` — queda disponible para rollback |
+
+Como `main` es la rama de producción de Vercel, el merge del PR #1 disparó automáticamente el
+deploy de producción: **el sitio en vivo ahora corre la reconstrucción**, no la app original.
+
+Comprobación en vivo tras el merge:
+
+- `GET /api/health` → `{"ok":true}`
+- `GET /api/creators` → los 4 creadores con `activeGoal` y con `email`, `cbuCvu`, `alias`,
+  `bankName`, `cuitCuil` y `accountHolder` **vacíos** (redactados)
+- `GET /api/donations?creator=mateo_musica` → sin el email del donante
+- `GET /api/withdrawals` → **401** `{"success":false,"error":"Necesitás iniciar sesión para ver los retiros"}`
+- `GET /api/creators/mateo_musica/dashboard` → **401** sin sesión
+- `GET /api/auth/me` → `{"success":true,"user":null,"creator":null}`
+- `/`, `/explorar`, `/mateo_musica`, `/login`, `/crear-perfil`, `/admin` → 200 con el copy y los
+  datos reales de producción; `/dashboard` → 307 al login sin sesión
+
+Si hay que volver atrás, se puede re-desplegar `dpl_DGdaPRZJ2PJKPikueHqroYVygDDm` (la app original)
+desde Vercel.
+
 
 
