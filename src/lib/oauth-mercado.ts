@@ -1,4 +1,6 @@
+import { isTestAccessToken, mercadoPagoApiBaseUrl } from "@/lib/mercado-payments";
 import type { MercadoProvider } from "@/lib/oauth-start";
+import { getSiteUrl, getWebhookUrl } from "@/lib/site-url";
 
 const TOKEN_URLS: Record<MercadoProvider, string> = {
   mercadopago: "https://api.mercadopago.com/oauth/token",
@@ -9,8 +11,6 @@ const USER_INFO_URLS: Record<MercadoProvider, string> = {
   mercadopago: "https://api.mercadopago.com/users/me",
   mercadolibre: "https://api.mercadolibre.com/users/me",
 };
-
-const PREFERENCES_URL = "https://api.mercadopago.com/checkout/preferences";
 
 export interface MercadoTokenResponse {
   access_token: string;
@@ -36,6 +36,7 @@ export interface MercadoPreference {
   init_point: string;
   sandbox_init_point?: string;
   external_reference?: string;
+  payments?: { id: number; status?: string | null }[];
 }
 
 async function postForm(url: string, body: Record<string, string>) {
@@ -52,14 +53,28 @@ async function postForm(url: string, body: Record<string, string>) {
   return payload;
 }
 
-/** ¿Hay credenciales de Mercado Pago cargadas? */
-export function isMercadoPagoConfigured(): boolean {
+/** ¿Hay credenciales de OAuth de Mercado Pago cargadas? */
+export function isMercadoPagoOAuthConfigured(): boolean {
   return Boolean(process.env.MERCADOPAGO_CLIENT_ID && process.env.MERCADOPAGO_CLIENT_SECRET);
+}
+
+/** ¿Hay token de aplicación para cobrar de verdad (checkout de Mercado Pago)? */
+export function isMercadoPagoCheckoutConfigured(): boolean {
+  return Boolean(process.env.MERCADOPAGO_ACCESS_TOKEN?.trim());
+}
+
+/**
+ * ¿Hay alguna integración de Mercado Pago configurada?
+ * Se mantiene por compatibilidad; para el checkout hay que usar
+ * `isMercadoPagoCheckoutConfigured()`.
+ */
+export function isMercadoPagoConfigured(): boolean {
+  return isMercadoPagoOAuthConfigured() || isMercadoPagoCheckoutConfigured();
 }
 
 /** Access token de la aplicación (para el checkout, no es el del usuario). */
 function appAccessToken(): string | null {
-  return process.env.MERCADOPAGO_ACCESS_TOKEN ?? null;
+  return process.env.MERCADOPAGO_ACCESS_TOKEN?.trim() || null;
 }
 
 /** Intercambia el `code` de autorización por un access token. */
@@ -130,8 +145,10 @@ export async function createMercadoPagoPreference(params: {
   if (!accessToken) return null;
 
   const total = params.impulseCount * params.unitPrice;
+  const siteUrl = getSiteUrl();
+  const donationId = params.donationId;
 
-  const response = await fetch(PREFERENCES_URL, {
+  const response = await fetch(`${mercadoPagoApiBaseUrl()}/checkout/preferences`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -151,22 +168,18 @@ export async function createMercadoPagoPreference(params: {
         name: params.donorName || "Aguante",
         email: params.donorEmail || undefined,
       },
-      external_reference: params.donationId ? String(params.donationId) : undefined,
+      // Referencia externa: es el id de la donación, con el que el webhook
+      // (o la conciliación posterior) encuentra la fila exacta para acreditar.
+      external_reference: donationId ? String(donationId) : undefined,
+      metadata: donationId ? { donation_id: String(donationId) } : undefined,
+      statement_descriptor: "AGUANTE",
       back_urls: {
-        success: process.env.NEXT_PUBLIC_SITE_URL
-          ? `${process.env.NEXT_PUBLIC_SITE_URL}/dashboard?donacion=ok`
-          : undefined,
-        pending: process.env.NEXT_PUBLIC_SITE_URL
-          ? `${process.env.NEXT_PUBLIC_SITE_URL}/dashboard?donacion=pendiente`
-          : undefined,
-        failure: process.env.NEXT_PUBLIC_SITE_URL
-          ? `${process.env.NEXT_PUBLIC_SITE_URL}/dashboard?donacion=fallida`
-          : undefined,
+        success: `${siteUrl}/post-donacion?ref=${donationId ?? ""}&estado=ok`,
+        pending: `${siteUrl}/post-donacion?ref=${donationId ?? ""}&estado=pendiente`,
+        failure: `${siteUrl}/post-donacion?ref=${donationId ?? ""}&estado=fallida`,
       },
       auto_return: "approved",
-      notification_url: process.env.NEXT_PUBLIC_SITE_URL
-        ? `${process.env.NEXT_PUBLIC_SITE_URL}/api/webhooks/mercadopago`
-        : undefined,
+      notification_url: getWebhookUrl(),
     }),
   });
 
@@ -176,6 +189,17 @@ export async function createMercadoPagoPreference(params: {
   }
 
   return (await response.json()) as MercadoPreference;
+}
+
+/**
+ * URL a la que va el donante a pagar.
+ * Si el token es de prueba (sandbox) se usa el `sandbox_init_point`.
+ */
+export function getPreferenceCheckoutUrl(preference: MercadoPreference): string | null {
+  if (isTestAccessToken()) {
+    return preference.sandbox_init_point ?? preference.init_point ?? null;
+  }
+  return preference.init_point ?? preference.sandbox_init_point ?? null;
 }
 
 /** Nombre legible a partir del perfil de Mercado. */

@@ -1,4 +1,4 @@
-import { getSql, isDatabaseConfigured, selectByField, selectRows } from "@/db";
+import { isDatabaseConfigured, selectByField, selectRows } from "@/db";
 import { FEE_RATE_PERCENT } from "@/lib/constants";
 import { redactCreator, redactDonation, redactWithdrawal } from "@/lib/privacy";
 import type {
@@ -21,9 +21,12 @@ export async function listCreators(): Promise<CreatorWithGoal[]> {
   if (!isDatabaseConfigured()) return [];
 
   try {
-    const sql = getSql();
-    const creators = await selectRows<CreatorPublic>(sql`select * from creators order by id asc`);
-    const goals = await selectRows<GoalPublic>(sql`select * from goals order by id asc`);
+    const creators = await selectRows<CreatorPublic>(
+      (client) => client`select * from creators order by id asc`,
+    );
+    const goals = await selectRows<GoalPublic>(
+      (client) => client`select * from goals order by id asc`,
+    );
 
     return creators.map((creator) => {
       const activeGoal =
@@ -43,8 +46,9 @@ export async function listGoals(): Promise<GoalPublic[]> {
   if (!isDatabaseConfigured()) return [];
 
   try {
-    const sql = getSql();
-    return await selectRows<GoalPublic>(sql`select * from goals order by id asc`);
+    return await selectRows<GoalPublic>(
+      (client) => client`select * from goals order by id asc`,
+    );
   } catch (error) {
     console.error("listGoals", error);
     return [];

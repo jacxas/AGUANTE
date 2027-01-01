@@ -35,6 +35,58 @@ Scripts disponibles:
 | `npm run db:seed` | Siembra los datos de ejemplo |
 | `npm run db:push` / `db:generate` | Drizzle Kit |
 
+## Mercado Pago (pagos reales)
+
+Sin credenciales el checkout corre en **modo demostración** (no cobra dinero real). Para cobrar de
+verdad:
+
+1. En la app de Mercado Pago (Dev Tools → *Tu negocio* → *Aplicaciones*) copiá el **Client ID** y
+   generá un **Client Secret** y un **Access Token** de producción.
+2. Registrá las URIs de callback:
+
+   | Entorno | Callback OAuth | Webhook de pagos |
+   | --- | --- | --- |
+   | Producción | `https://aguante-ar.vercel.app/api/mercadopago/callback` | `https://aguante-ar.vercel.app/api/webhooks/mercadopago` |
+   | Preview | `https://<alias-de-rama>.vercel.app/api/mercadopago/callback` | `https://aguante-ar.vercel.app/api/webhooks/mercadopago` |
+
+   El webhook apunta al dominio de **producción** también desde los previews: los deployments con
+   protección de Vercel piden login y Mercado Pago no podría llamar al webhook. La base de datos es
+   la misma, así que el impulso se acredita igual.
+
+3. Cargá las variables en el proyecto de Vercel (Project → Settings → Environment Variables):
+
+   | Variable | Target | Para qué |
+   | --- | --- | --- |
+   | `MERCADOPAGO_CLIENT_ID` | production (+ preview) | OAuth |
+   | `MERCADOPAGO_CLIENT_SECRET` | production (+ preview) | OAuth |
+   | `MERCADOPAGO_ACCESS_TOKEN` | production (+ preview) | checkout y consulta de pagos |
+   | `WEBHOOK_SECRET` | production (+ preview) | verifica la firma `x-signature` |
+   | `MERCADOPAGO_REDIRECT_URI` | production (opcional) | si no se define se deduce del dominio |
+   | `MERCADOPAGO_WEBHOOK_URL` | production (opcional) | fuerza una URL de webhook |
+   | `SESSION_SECRET` | production (+ preview) | firma las cookies de sesión |
+
+   Los secretos **no van al repositorio**: se cargan en Vercel y nunca se commitean.
+
+4. Flujo del impulso:
+
+   1. `POST /api/donations` crea la donación en `pending` y la preferencia de checkout
+      (`external_reference` = id de la donación, `notification_url` = webhook, `back_urls` =
+      `/post-donacion`).
+   2. El donante paga en Mercado Pago.
+   3. Llega el webhook: se verifica la firma `x-signature`, se **consulta el pago en la API** (el
+      cuerpo del webhook no se toma como verdad) y se acredita el 95 % neto. Es idempotente: un
+      webhook repetido no suma dos veces.
+   4. Si el webhook se demora, `/post-donacion` llama a `POST /api/donations/[id]/sync`, que
+      concilia el pago contra la API y acredita igual.
+   5. Si el pago se rechaza o se devuelve, el webhook revierte el crédito.
+
+### Probar sin cobrar de verdad
+
+- Con un **Access Token de prueba** (`TEST-...`) el checkout abre el sandbox de Mercado Pago.
+- Con `MERCADOPAGO_API_BASE_URL` se puede apuntar a un mock local de la API (sólo desarrollo).
+- Si no hay `MERCADOPAGO_ACCESS_TOKEN`, la app corre en **modo demostración**: no cobra y acredita
+  el impulso en el momento.
+
 ## Rutas
 
 - `/` — landing (creadores destacados, cómo funciona, metas, calculadora, FAQ)
@@ -42,6 +94,7 @@ Scripts disponibles:
 - `/[username]` — perfil público del creador (muro de la comunidad + widget de impulso)
 - `/crear-perfil` — alta de creador
 - `/login` · `/post-login` — acceso con Mercado Pago, Mercado Libre o email
+- `/post-donacion` — retorno del checkout: confirma el pago con Mercado Pago
 - `/dashboard` — panel del creador (balance, metas, retiros, respuestas)
 - `/admin` — panel de administración (gate con `ADMIN_PASSWORD`)
 
@@ -56,6 +109,7 @@ Scripts disponibles:
 | `GET /api/goals` | Metas colectivas |
 | `GET /api/donations` | Donaciones de un creador (sin email del donante) |
 | `POST /api/donations` | Crea un impulso (checkout de Mercado Pago o modo demo) |
+| `POST /api/donations/[id]/sync` | Concilia el pago contra la API de Mercado Pago (retorno del donante) |
 | `POST /api/donations/[id]/reply` | Respuesta del creador |
 | `GET · POST /api/withdrawals` | Retiros — **listado sólo para el creador o admin** |
 | `POST /api/auth/login` · `logout` · `GET me` | Sesión por cookie firmada |
@@ -73,7 +127,9 @@ Scripts disponibles:
 - Retiro mínimo: **$1.000 ARS** (CBU/CVU o alias + titular).
 - Mensaje del donante: hasta **280 caracteres**; el creador puede responder.
 - Donación anónima: no se expone nombre ni email.
-- Sin credenciales de Mercado Pago el checkout corre en **modo demostración** (no cobra dinero real).
+- Sin `MERCADOPAGO_ACCESS_TOKEN` el checkout corre en **modo demostración** (no cobra dinero real).
+- El crédito del impulso se hace **idempotente** y siempre contra el estado real del pago en la API
+  de Mercado Pago: ni el webhook ni el retorno del donante acreditan dos veces.
 
 ## Privacidad
 

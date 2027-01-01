@@ -1,14 +1,18 @@
 import { NextResponse } from "next/server";
 
-import { getSql, isDatabaseConfigured, selectRows } from "@/db";
-import { createMercadoPagoPreference, isMercadoPagoConfigured } from "@/lib/oauth-mercado";
+import { isDatabaseConfigured, selectRows } from "@/db";
+import {
+  createMercadoPagoPreference,
+  getPreferenceCheckoutUrl,
+  isMercadoPagoCheckoutConfigured,
+} from "@/lib/oauth-mercado";
 import type { CreatorPublic } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 /** Genera la preferencia de pago en Mercado Pago para un impulso. */
 export async function POST(request: Request) {
-  if (!isMercadoPagoConfigured()) {
+  if (!isMercadoPagoCheckoutConfigured()) {
     return NextResponse.json(
       {
         success: false,
@@ -40,9 +44,8 @@ export async function POST(request: Request) {
   try {
     let creator: CreatorPublic | null = null;
     if (isDatabaseConfigured()) {
-      const sql = getSql();
       const creators = await selectRows<CreatorPublic>(
-        sql`select * from creators where username = ${creatorUsername} limit 1`,
+        (client) => client`select * from creators where username = ${creatorUsername} limit 1`,
       );
       creator = creators[0] ?? null;
     }
@@ -61,7 +64,7 @@ export async function POST(request: Request) {
       success: true,
       demo: false,
       preferenceId: preference?.id ?? null,
-      checkoutUrl: preference?.init_point ?? null,
+      checkoutUrl: preference ? getPreferenceCheckoutUrl(preference) : null,
     });
   } catch (error) {
     console.error("POST /api/payments/mercadopago", error);
